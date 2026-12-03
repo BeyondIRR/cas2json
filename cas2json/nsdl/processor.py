@@ -177,6 +177,7 @@ class NSDLProcessor:
         Supported line formats
         ----------------------
         - "DP ID:12345678 Client ID:12345678"
+        - "NSDL Demat Account DP ID:IN300000 Client ID:12345678 2 1,234.50"
         """
         if dp_client_match := re.search(patterns.DP_CLIENT_ID, line, MULTI_TEXT_FLAGS):
             return dp_client_match.groups()
@@ -191,6 +192,7 @@ class NSDLProcessor:
         ----------------------
         - "NSDL Demat Account 1 1,234.50"   (1 is number of schemes and 1,234.50 is market value)
         - "CDSL Demat Account 2 1,234.50"   (2 is number of schemes and 1,234.50 is market value)
+        - "NSDL Demat Account DP ID:IN300000 Client ID:12345678 1 1,234.50"
         """
         if demat_match := re.search(patterns.DEMAT, line, MULTI_TEXT_FLAGS):
             ac_type, schemes_count, ac_balance = demat_match.groups()
@@ -322,9 +324,9 @@ class NSDLProcessor:
                     if demat_details := self.extract_nsdl_cdsl_demat(line):
                         ac_type, schemes_count, ac_balance = demat_details
                         dp_id, client_id = "", ""
-                        if dp_details := self.extract_dp_client_id(
-                            page_lines_data[idx + 1][0] if idx + 1 < len(page_lines_data) else ""
-                        ):
+                        # Newer statements print the IDs on the account line, older ones on the next line.
+                        next_line = page_lines_data[idx + 1][0] if idx + 1 < len(page_lines_data) else ""
+                        if dp_details := self.extract_dp_client_id(line) or self.extract_dp_client_id(next_line):
                             dp_id, client_id = dp_details
                         current_demat = DematAccount(
                             name=page_lines_data[idx - 1][0].strip(),

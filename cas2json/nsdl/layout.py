@@ -55,12 +55,13 @@ ISIN_RE = re.compile(rf"^({patterns.ISIN})[^0-9A-Za-z]*$")
 NUMERIC_RE = re.compile(r"^[(-]*\d[\d,.]*\)*$")
 
 # Every word that NSDL uses in the column titles of its holdings tables. A text line made only of
-# these words is a (possibly wrapped) table header.
+# these words is a (possibly wrapped) table header. The rupee sign is "`" in the rupee font of older
+# statements and "₹" in newer ones.
 HEADER_TOKENS = frozenset(
     {
         "ISIN", "UCC", "SECURITY", "Stock", "Symbol", "Company", "Name", "Description",
         "Folio", "No.", "of", "Units", "Shares", "Average", "Cost", "Per", "Total",
-        "Current", "NAV", "per", "unit", "Value", "in", "`", "Unrealised", "Profit/(Loss)",
+        "Current", "NAV", "per", "unit", "Value", "in", "`", "₹", "Unrealised", "Profit/(Loss)",
         "Annualised", "Return(%)", "Face", "Market", "Price", "/", "Bal.", "Free", "Lent",
         "Safekeep", "Locked", "In", "Pledge", "Setup", "Pledged", "Earmarked", "Pledgee",
         "Coupon", "Rate/", "Frequency", "Maturity", "Date", "Bonds", "Bond",
@@ -165,8 +166,8 @@ def isin_of(text: str) -> str | None:
 
 def field_for(label: str, vocabulary: Vocabulary = NSDL_VOCABULARY) -> str | None:
     """Map a column title to a scheme field, or ``None`` for an unknown title."""
-    # The rupee sign is a separate glyph ("`") that may sit between the words of a title.
-    normalized = re.sub(r"\s+", " ", label.replace("\xad", "").replace("`", " ")).strip().lower()
+    # The rupee sign is a separate glyph ("`" or "₹") that may sit between the words of a title.
+    normalized = re.sub(r"\s+", " ", label.replace("\xad", "").replace("`", " ").replace("₹", " ")).strip().lower()
     if not normalized:
         return None
     for field, pattern in vocabulary.patterns:

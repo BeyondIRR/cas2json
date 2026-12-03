@@ -107,6 +107,13 @@ def test_number_in_a_security_name_does_not_invalidate_the_layout():
         ("Current NAV per unit in `", "nav"),
         ("Current Value in `", "market_value"),
         ("Unrealised Profit/(Loss) `", "gain"),
+        # newer statements print the rupee sign as "₹"
+        ("Market Price / Face Value in ₹", "nav"),
+        ("Value in ₹", "market_value"),
+        ("Average Cost Per Units ₹", "cost"),
+        ("Total Cost ₹", "invested"),
+        ("Current Value in ₹", "market_value"),
+        ("₹", None),
         ("Annualised Return(%)", "annualized"),
         ("ISIN Stock Symbol", "symbol"),
         ("ISIN UCC", "symbol"),
@@ -128,6 +135,8 @@ def test_header_and_data_row_detection():
     assert not is_header_line(words("Total", "1,234.00"))
     assert not is_header_line(words("Total"))
     assert is_header_line(words("`"), min_words=1)
+    assert is_header_line(words("Units", "₹", "unit", "in", "₹", "₹"))  # last line of a newer MF folio header
+    assert is_header_line(words("₹"), min_words=1)
     assert is_data_row(words("INE166C01025", "BELLARY", "STEELS"))
     assert not is_data_row(words("UNCLAIMDISIN", "SBIMF"))
     assert not is_data_row(words("Sub", "Total", "3,237.48"))
