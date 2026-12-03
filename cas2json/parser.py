@@ -16,8 +16,9 @@
 
 import io
 import re
+from itertools import pairwise
 
-from pymupdf import TEXT_MEDIABOX_CLIP, TEXTFLAGS_TEXT, Document, Page, Rect
+from pymupdf import TEXT_MEDIABOX_CLIP, TEXTFLAGS_TEXT, Document, Page, Point, Rect
 
 from cas2json.enums import FileType
 from cas2json.exceptions import CASParseError, IncorrectPasswordError
@@ -33,6 +34,82 @@ from cas2json.types import (
 
 # Avoid dropping tiny separator glyphs from partially clipped rows.
 TEXT_EXTRACTION_FLAGS = TEXTFLAGS_TEXT & ~TEXT_MEDIABOX_CLIP
+# Words whose top or bottom edges differ by no more than this are sorted into one line.
+WORD_SORT_TOLERANCE = 3
+
+Word = tuple[float, float, float, float, str, int, int, int]
+"""A word as PyMuPDF extracts it: ``(x0, y0, x1, y1, text, block_no, line_no, word_no)``."""
+Glyph = tuple[str, float, float]
+"""A character and the origin it is drawn at."""
+
+
+def _is_rectangle(path: dict) -> bool:
+    """True when the path is one axis-aligned rectangle: a single ``re``, or a loop of three or four lines."""
+    items = path["items"]
+    if len(items) == 1:
+        return items[0][0] == "re"
+    if len(items) not in (3, 4) or any(item[0] != "l" for item in items):
+        return False
+    # Filling closes the path: its last side runs back to the first corner, and must be straight too.
+    corners = [items[0][1], *(item[2] for item in items), items[0][1]]
+    joined = all(abs(a[2] - b[1]) < 0.01 for a, b in pairwise(items))
+    return joined and all(abs(a.x - b.x) < 0.01 or abs(a.y - b.y) < 0.01 for a, b in pairwise(corners))
+
+
+def _covered_glyphs(page: Page) -> set[Glyph]:
+    """
+    Characters that an opaque rectangle painted after them covers, i.e. that a reader cannot see.
+
+    Text and paths share one drawing sequence (``seqno``), so a rectangle with a higher number lies on top.
+    """
+    try:
+        covers = [
+            (path["seqno"], path["rect"])
+            for path in page.get_drawings()
+            if path["type"] in ("f", "fs") and path.get("fill_opacity") == 1 and _is_rectangle(path)
+        ]
+        spans = page.get_texttrace() if covers else []
+    except Exception:  # a malformed content stream must not abort text parsing
+        return set()
+
+    covered: set[Glyph] = set()
+    for span in spans:
+        later = [rect for seqno, rect in covers if seqno > span["seqno"] and rect.intersects(span["bbox"])]
+        for code, _, origin, bbox in span["chars"] if later else ():
+            if any(Point((bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2) in rect for rect in later):
+                covered.add((chr(code), origin[0], origin[1]))
+    return covered
+
+
+def _is_covered(word: Word, line_chars: list[dict], covered: set[Glyph]) -> bool:
+    """A word is hidden when most of its characters (those of its line inside its box) are covered."""
+    box = Rect(word[:4])
+    flags = [
+        (char["c"], char["origin"][0], char["origin"][1]) in covered
+        for char in line_chars
+        if not char["c"].isspace()
+        and Point((char["bbox"][0] + char["bbox"][2]) / 2, (char["bbox"][1] + char["bbox"][3]) / 2) in box
+    ]
+    return sum(flags) * 2 > len(flags)
+
+
+def _sort_words(words: list[Word], tolerance: float = WORD_SORT_TOLERANCE) -> list[Word]:
+    """Sort words line-wise, forgiving small deviations: the order of PyMuPDF's ``get_text("words", sort=True)``."""
+    if not words:
+        return []
+    words = sorted(words, key=lambda w: (w[3], w[0]))
+    ordered: list[Word] = []
+    line, lrect = [words[0]], Rect(words[0][:4])
+    for word in words[1:]:
+        rect = Rect(word[:4])
+        if abs(rect.y0 - lrect.y0) <= tolerance or abs(rect.y1 - lrect.y1) <= tolerance:
+            line.append(word)
+            lrect |= rect
+        else:
+            ordered.extend(sorted(line, key=lambda w: w[0]))
+            line, lrect = [word], rect
+    ordered.extend(sorted(line, key=lambda w: w[0]))
+    return ordered
 
 
 class BaseCASParser:
@@ -159,6 +236,28 @@ class BaseCASParser:
         """
         return (), ()
 
+    @staticmethod
+    def extract_words(page: Page) -> list[WordData]:
+        """
+        Words of the page in reading order, without the text a reader cannot see.
+
+        Newer NSDL statements carry their labels in language layers: the page content prints a label,
+        then the visible layer paints its cell over it and prints the label again a few points away.
+        Both copies are in the text layer; the covered one would double every title and merge
+        neighbouring lines.
+        """
+        textpage = page.get_textpage(flags=TEXT_EXTRACTION_FLAGS)
+        words: list[Word] = textpage.extractWORDS()
+        # Drawing coordinates are those of the unrotated page; leave rotated pages as they are.
+        if words and page.rotation == 0 and (covered := _covered_glyphs(page)):
+            line_chars = {
+                (block["number"], number): [char for span in line["spans"] for char in span["chars"]]
+                for block in textpage.extractRAWDICT()["blocks"]
+                for number, line in enumerate(block.get("lines", ()))
+            }
+            words = [word for word in words if not _is_covered(word, line_chars[(word[5], word[6])], covered)]
+        return [(Rect(word[:4]), word[4]) for word in _sort_words(words)]
+
     def find_in_doc_page(self, text: str, page_no: int = 0) -> bool:
         """Check if the given text is present in the document's page."""
         page = self.document.load_page(page_no)
@@ -179,7 +278,7 @@ class BaseCASParser:
             if metadata.file_type == FileType.NSDL and page_num == 0:
                 # No useful data in first page of NSDL doc
                 continue
-            words = [(Rect(w[:4]), w[4]) for w in page.get_text("words", sort=True, flags=TEXT_EXTRACTION_FLAGS)]
+            words = self.extract_words(page)
             if not words:
                 continue
             width, height = page.rect.width, page.rect.height

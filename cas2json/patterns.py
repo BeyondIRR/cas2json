@@ -61,8 +61,11 @@ DEMAT_STATEMENT_PERIOD = (
 )
 PAN = r"PAN\s*:\s*([A-Z]{5}\d{4}[A-Z])"
 # Account details
-DEMAT = r"(CDSL|NSDL)\s+Demat\s+Account\s+(\d+)\s+([\d,.]+)"
-DP_CLIENT_ID = r"^DP\s*Id\s*:\s*(.+?)\s*Client\s*Id\s*:\s*(\d+)"
+# "NSDL Demat Account 2 1,234.50"; newer statements print the IDs in between:
+# "NSDL Demat Account DP ID:IN300000 Client ID:12345678 2 1,234.50"
+DEMAT = r"(CDSL|NSDL)\s+Demat\s+Account\s+(?:DP\s*Id\s*:\s*\S+\s+Client\s*Id\s*:\s*\d+\s+)?(\d+)\s+([\d,.]+)"
+# "DP ID:IN300000 Client ID:12345678" on a line of its own, or right after the account type
+DP_CLIENT_ID = r"(?:^|Demat\s+Account\s+)DP\s*Id\s*:\s*(.+?)\s*Client\s*Id\s*:\s*(\d+)"
 DEMAT_MF_HEADER = r"Mutual Fund Folios\s+(\d+)\s+Folios\s+(\d+)\s+([\d,.]+)"
 DEMAT_HOLDER = (
     r"([^\t\n0-9]+?)\s*"  # holder name
